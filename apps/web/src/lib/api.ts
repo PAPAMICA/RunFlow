@@ -257,7 +257,8 @@ export interface GitConfig {
   path?: string;
   username?: string;
   access_token?: string;
-  credential_id?: string;
+  credential_id?: string | null;
+  access_token_set?: boolean;
 }
 
 export interface AnsibleConfig {

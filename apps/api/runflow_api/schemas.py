@@ -68,6 +68,8 @@ class GitConfig(BaseModel):
     username: str | None = None
     access_token: str | None = None
     credential_id: str | None = None
+    # Response-only: whether an inline token is stored (never echo the token itself).
+    access_token_set: bool = False
 
 
 class AnsibleConfig(BaseModel):

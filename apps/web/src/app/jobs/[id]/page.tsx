@@ -21,6 +21,12 @@ import { AppShell } from "@/components/AppShell";
 import { DataTable } from "@/components/DataTable";
 import { EmptyState } from "@/components/EmptyState";
 import { ForcedArgumentsEditor } from "@/components/ForcedArgumentsEditor";
+import {
+  buildGitAuthPayload,
+  GitAuthMode,
+  GitAuthSection,
+  validateGitAuth,
+} from "@/components/GitAuthSection";
 import { JobParametersEditor } from "@/components/JobParametersEditor";
 import { JobRunnerConfigEditor } from "@/components/JobRunnerConfigEditor";
 import { FavoriteButton } from "@/components/FavoriteButton";
@@ -36,7 +42,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
-import { api, Job, JobFileNode, JobStats, Run } from "@/lib/api";
+import { api, Credential, Job, JobFileNode, JobStats, Run } from "@/lib/api";
 import { buildRunArguments, defaultArgsFromJob } from "@/lib/job-args";
 import { formatDuration, relativeTime } from "@/lib/utils";
 
@@ -66,6 +72,12 @@ export default function JobDetailPage() {
   const [repoPath, setRepoPath] = useState("");
   const [entrypoint, setEntrypoint] = useState("main.py");
   const [envContent, setEnvContent] = useState("");
+  const [credentials, setCredentials] = useState<Credential[]>([]);
+  const [gitAuthMode, setGitAuthMode] = useState<GitAuthMode>("credential");
+  const [gitUsername, setGitUsername] = useState("x-access-token");
+  const [gitToken, setGitToken] = useState("");
+  const [gitCredentialId, setGitCredentialId] = useState("");
+  const [gitTokenSet, setGitTokenSet] = useState(false);
 
   const [editName, setEditName] = useState("");
   const [editDescription, setEditDescription] = useState("");
@@ -90,6 +102,11 @@ export default function JobDetailPage() {
         setRepoUrl(j.git_config.repository_url);
         setBranch(j.git_config.branch ?? "main");
         setRepoPath(j.git_config.path ?? "");
+        setGitUsername(j.git_config.username ?? "x-access-token");
+        setGitCredentialId(j.git_config.credential_id ?? "");
+        setGitTokenSet(Boolean(j.git_config.access_token_set));
+        setGitToken("");
+        setGitAuthMode(j.git_config.credential_id ? "credential" : "token");
       }
       const defaults: Record<string, string> = defaultArgsFromJob(j);
       setRunArgs(defaults);
@@ -98,6 +115,10 @@ export default function JobDetailPage() {
   }
 
   useEffect(() => { loadJob(); }, [id]);
+
+  useEffect(() => {
+    api.getCredentials().then(setCredentials).catch(console.error);
+  }, []);
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -131,6 +152,28 @@ export default function JobDetailPage() {
     setSaving(true);
     setSaveMsg("");
     try {
+      if (job.source_type === "git") {
+        const authError = validateGitAuth(gitAuthMode, gitToken, gitCredentialId, {
+          allowEmptyToken: gitTokenSet,
+        });
+        // Private repos need auth; public ones can omit it — only block when the
+        // user picked credential mode without a selection, or token mode without
+        // any stored/new token while claiming they want token auth.
+        if (gitAuthMode === "credential" && authError) {
+          setSaveMsg(authError);
+          setSaving(false);
+          return;
+        }
+        if (gitAuthMode === "token" && !gitToken.trim() && !gitTokenSet && authError) {
+          // Allow saving without token for public repos — just warn via empty auth.
+        }
+      }
+
+      const gitAuth =
+        job.source_type === "git"
+          ? buildGitAuthPayload(gitAuthMode, gitUsername, gitToken, gitCredentialId, repoUrl)
+          : {};
+
       const updated = await api.updateJob(id, {
         name: editName.trim() || job.name,
         description: editDescription,
@@ -139,11 +182,27 @@ export default function JobDetailPage() {
         prevent_concurrent_runs: editPreventConcurrent,
         entrypoint,
         git_config: job.source_type === "git"
-          ? { repository_url: repoUrl, branch, path: repoPath }
+          ? {
+              repository_url: repoUrl,
+              branch,
+              path: repoPath,
+              username: gitAuth.username,
+              access_token: gitAuth.access_token,
+              // Always send credential_id so the API can clear it when switching
+              // to a direct token (null) or attach the selected credential.
+              credential_id:
+                gitAuthMode === "credential" ? gitCredentialId || null : null,
+            }
           : undefined,
         env_file_content: envContent,
       });
       setJob(updated);
+      setGitToken("");
+      if (updated.git_config) {
+        setGitCredentialId(updated.git_config.credential_id ?? "");
+        setGitTokenSet(Boolean(updated.git_config.access_token_set));
+        setGitAuthMode(updated.git_config.credential_id ? "credential" : "token");
+      }
       setSaveMsg("Configuration enregistrée");
     } catch (err) {
       setSaveMsg(err instanceof Error ? err.message : "Erreur");
@@ -298,6 +357,17 @@ export default function JobDetailPage() {
                         <code className="font-mono text-xs text-muted-foreground truncate">/ {job.git_config.path}</code>
                       )}
                     </div>
+                    <div className="flex items-center gap-3 py-2.5">
+                      <GitBranch className="h-4 w-4 text-muted-foreground shrink-0" />
+                      <span className="text-muted-foreground w-28 shrink-0">Auth Git</span>
+                      {job.git_config.credential_id ? (
+                        <Badge variant="accent">Credential lié</Badge>
+                      ) : job.git_config.access_token_set ? (
+                        <Badge variant="accent">Token enregistré</Badge>
+                      ) : (
+                        <Badge variant="muted">Non configurée</Badge>
+                      )}
+                    </div>
                   </>
                 )}
                 <div className="flex items-center gap-3 py-2.5">
@@ -346,37 +416,37 @@ export default function JobDetailPage() {
       )}
 
       {tab === "source" && (
-        <div className="space-y-6">
-        <div className="grid gap-6 xl:grid-cols-2 items-start">
-        <Card>
-          <CardHeader>
-            <CardTitle>Informations générales</CardTitle>
-          </CardHeader>
-          <CardContent className="space-y-4">
-            <div className="space-y-2">
-              <Label>Nom</Label>
-              <Input value={editName} onChange={(e) => setEditName(e.target.value)} />
-            </div>
-            <div className="space-y-2">
-              <Label>Description</Label>
-              <Textarea
-                value={editDescription}
-                onChange={(e) => setEditDescription(e.target.value)}
-                className="min-h-[70px]"
-                placeholder="À quoi sert ce job ?"
-              />
-            </div>
-            <div className="grid grid-cols-2 gap-4">
+        <div className="space-y-4 max-w-5xl">
+          <Card>
+            <CardHeader className="pb-3">
+              <CardTitle>Informations générales</CardTitle>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <div className="grid gap-4 sm:grid-cols-2">
+                <div className="space-y-2">
+                  <Label>Nom</Label>
+                  <Input value={editName} onChange={(e) => setEditName(e.target.value)} />
+                </div>
+                <div className="space-y-2">
+                  <Label>Timeout (secondes)</Label>
+                  <Input
+                    type="number"
+                    min={1}
+                    value={editTimeout}
+                    onChange={(e) => setEditTimeout(Number(e.target.value) || 0)}
+                  />
+                </div>
+              </div>
               <div className="space-y-2">
-                <Label>Timeout (secondes)</Label>
-                <Input
-                  type="number"
-                  min={1}
-                  value={editTimeout}
-                  onChange={(e) => setEditTimeout(Number(e.target.value) || 0)}
+                <Label>Description</Label>
+                <Textarea
+                  value={editDescription}
+                  onChange={(e) => setEditDescription(e.target.value)}
+                  className="min-h-[56px]"
+                  placeholder="À quoi sert ce job ?"
                 />
               </div>
-              <div className="flex flex-col justify-end gap-3 pb-1">
+              <div className="flex flex-wrap gap-x-6 gap-y-2">
                 <label className="flex items-center gap-2 text-sm cursor-pointer">
                   <input
                     type="checkbox"
@@ -396,125 +466,172 @@ export default function JobDetailPage() {
                   Empêcher les exécutions simultanées
                 </label>
               </div>
-            </div>
-          </CardContent>
-        </Card>
+            </CardContent>
+          </Card>
 
-        <Card>
-          <CardHeader>
-            <CardTitle>
-              {job.runner_type === "ssh"
-                ? "Enregistrement"
-                : "Source & variables d'environnement"}
-            </CardTitle>
-          </CardHeader>
-          <CardContent className="space-y-4">
-            {job.source_type === "git" && (
-              <>
-                <div className="space-y-2">
-                  <Label>URL Git</Label>
-                  <Input value={repoUrl} onChange={(e) => setRepoUrl(e.target.value)} />
-                </div>
-                <div className="grid grid-cols-2 gap-4">
-                  <div className="space-y-2">
-                    <Label>Branche</Label>
-                    <Input value={branch} onChange={(e) => setBranch(e.target.value)} />
+          {job.runner_type !== "ssh" && (
+            <Card>
+              <CardHeader className="pb-3">
+                <CardTitle>
+                  {job.source_type === "git" ? "Source Git" : "Source & entrypoint"}
+                </CardTitle>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                {job.source_type === "git" && (
+                  <>
+                    <div className="space-y-2">
+                      <Label>URL Git</Label>
+                      <Input value={repoUrl} onChange={(e) => setRepoUrl(e.target.value)} />
+                    </div>
+                    <div className="grid gap-4 sm:grid-cols-3">
+                      <div className="space-y-2">
+                        <Label>Branche</Label>
+                        <Input value={branch} onChange={(e) => setBranch(e.target.value)} />
+                      </div>
+                      <div className="space-y-2">
+                        <Label>Sous-dossier</Label>
+                        <Input value={repoPath} onChange={(e) => setRepoPath(e.target.value)} placeholder="optionnel" />
+                      </div>
+                      {job.runner_type !== "ansible" && (
+                        <div className="space-y-2">
+                          <Label>
+                            {job.runner_type === "bash" ? "Script Bash" : "Script Python"}
+                          </Label>
+                          <Input
+                            value={entrypoint}
+                            onChange={(e) => setEntrypoint(e.target.value)}
+                            className="font-mono text-xs"
+                          />
+                        </div>
+                      )}
+                    </div>
+                    {job.source_type === "git" && repoPath && job.runner_type !== "ansible" && (
+                      <p className="text-xs text-muted-foreground">
+                        Entrypoint relatif au sous-dossier « {repoPath} ».
+                      </p>
+                    )}
+                    <GitAuthSection
+                      repoUrl={repoUrl}
+                      mode={gitAuthMode}
+                      onModeChange={setGitAuthMode}
+                      username={gitUsername}
+                      onUsernameChange={setGitUsername}
+                      token={gitToken}
+                      onTokenChange={setGitToken}
+                      credentialId={gitCredentialId}
+                      onCredentialIdChange={setGitCredentialId}
+                      credentials={credentials}
+                      tokenAlreadySet={gitTokenSet}
+                    />
+                  </>
+                )}
+
+                {job.source_type !== "git" && job.runner_type !== "ansible" && (
+                  <div className="space-y-2 max-w-md">
+                    <Label>
+                      {job.runner_type === "bash" ? "Script Bash (entrypoint)" : "Script Python (entrypoint)"}
+                    </Label>
+                    <Input
+                      value={entrypoint}
+                      onChange={(e) => setEntrypoint(e.target.value)}
+                      className="font-mono text-xs"
+                    />
                   </div>
-                  <div className="space-y-2">
-                    <Label>Sous-dossier</Label>
-                    <Input value={repoPath} onChange={(e) => setRepoPath(e.target.value)} />
-                  </div>
-                </div>
-              </>
-            )}
-            {job.runner_type !== "ssh" && job.runner_type !== "ansible" && (
-              <div className="space-y-2">
-                <Label>{job.runner_type === "bash" ? "Script Bash (entrypoint)" : "Script Python (entrypoint)"}</Label>
-                <Input value={entrypoint} onChange={(e) => setEntrypoint(e.target.value)} />
-                {job.source_type === "git" && repoPath && (
+                )}
+
+                {job.runner_type === "ansible" && (
                   <p className="text-xs text-muted-foreground">
-                    Relatif au sous-dossier « {repoPath} » — ex. <code className="font-mono">sync_migrations.py</code>, pas <code className="font-mono">{repoPath}/sync_migrations.py</code>
+                    Le playbook et l&apos;inventaire se configurent dans la section Ansible ci-dessous.
                   </p>
                 )}
-              </div>
-            )}
-            {job.runner_type === "ansible" && (
-              <p className="text-xs text-muted-foreground">
-                Le playbook et l&apos;inventaire se configurent dans la section « Configuration Ansible » ci-dessous.
-              </p>
-            )}
-            {job.runner_type === "ssh" && (
-              <p className="text-xs text-muted-foreground">
-                Aucune source de code — ce job exécute une commande distante. Les hôtes, la commande et les
-                credentials se configurent dans la section « Configuration SSH » ci-dessous.
-              </p>
-            )}
-            {job.runner_type !== "ssh" && (
-              <div className="space-y-2">
-                <Label>Fichier .env (injecté à chaque exécution)</Label>
+              </CardContent>
+            </Card>
+          )}
+
+          {job.runner_type === "ssh" && (
+            <Card>
+              <CardHeader className="pb-3">
+                <CardTitle>Source</CardTitle>
+              </CardHeader>
+              <CardContent>
+                <p className="text-sm text-muted-foreground">
+                  Aucune source de code — ce job exécute une commande distante. Les hôtes, la commande et les
+                  credentials se configurent dans la section SSH ci-dessous.
+                </p>
+              </CardContent>
+            </Card>
+          )}
+
+          {job.runner_type !== "ssh" && (
+            <Card>
+              <CardHeader className="pb-3">
+                <CardTitle>Variables d&apos;environnement</CardTitle>
+              </CardHeader>
+              <CardContent className="space-y-3">
                 <Textarea
                   value={envContent}
                   onChange={(e) => setEnvContent(e.target.value)}
-                  className="font-mono text-xs min-h-[140px]"
+                  className="font-mono text-xs min-h-[120px]"
                   placeholder="KEY=value"
                 />
-              </div>
-            )}
-            <div className="flex items-center gap-3">
-              <Button onClick={saveSource} disabled={saving}>
-                <Save className="h-4 w-4" />
-                {saving ? "Enregistrement…" : "Enregistrer"}
-              </Button>
-              {saveMsg && <span className="text-sm text-muted-foreground">{saveMsg}</span>}
-            </div>
-          </CardContent>
-        </Card>
-        </div>
+                <p className="text-[11px] text-muted-foreground">
+                  Injectées à chaque exécution, jamais versionnées dans Git.
+                </p>
+              </CardContent>
+            </Card>
+          )}
 
-        {(job.runner_type === "ansible" || job.runner_type === "ssh") && (
-          <Card>
-            <CardHeader>
-              <CardTitle>
-                {job.runner_type === "ssh" ? "Configuration SSH" : "Configuration Ansible"}
-              </CardTitle>
-            </CardHeader>
-            <CardContent>
-              <JobRunnerConfigEditor job={job} onSaved={setJob} />
+          {(job.runner_type === "ansible" || job.runner_type === "ssh") && (
+            <Card>
+              <CardHeader className="pb-3">
+                <CardTitle>
+                  {job.runner_type === "ssh" ? "Configuration SSH" : "Configuration Ansible"}
+                </CardTitle>
+              </CardHeader>
+              <CardContent>
+                <JobRunnerConfigEditor job={job} onSaved={setJob} />
+              </CardContent>
+            </Card>
+          )}
+
+          <div className="flex items-center gap-3 pt-1">
+            <Button onClick={saveSource} disabled={saving}>
+              <Save className="h-4 w-4" />
+              {saving ? "Enregistrement…" : "Enregistrer"}
+            </Button>
+            {saveMsg && <span className="text-sm text-muted-foreground">{saveMsg}</span>}
+          </div>
+
+          <Card className="border-destructive/30">
+            <CardContent className="pt-4 pb-4 flex flex-wrap items-center justify-between gap-3">
+              <div className="min-w-0">
+                <p className="text-sm font-medium text-destructive">Zone de danger</p>
+                <p className="text-xs text-muted-foreground mt-0.5">
+                  Supprime définitivement le job, ses fichiers et son historique.
+                </p>
+                {deleteError && (
+                  <p className="text-sm text-destructive mt-2">{deleteError}</p>
+                )}
+              </div>
+              {confirmDelete ? (
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-sm">Confirmer ?</span>
+                  <Button variant="destructive" size="sm" onClick={handleDelete} disabled={deleting}>
+                    <Trash2 className="h-4 w-4" />
+                    {deleting ? "Suppression…" : "Oui, supprimer"}
+                  </Button>
+                  <Button variant="outline" size="sm" onClick={() => setConfirmDelete(false)} disabled={deleting}>
+                    Annuler
+                  </Button>
+                </div>
+              ) : (
+                <Button variant="destructive" size="sm" onClick={() => setConfirmDelete(true)}>
+                  <Trash2 className="h-4 w-4" />
+                  Supprimer
+                </Button>
+              )}
             </CardContent>
           </Card>
-        )}
-
-        <Card className="border-destructive/30 max-w-3xl">
-          <CardHeader>
-            <CardTitle className="text-destructive">Zone de danger</CardTitle>
-          </CardHeader>
-          <CardContent className="space-y-3">
-            <p className="text-sm text-muted-foreground">
-              La suppression d&apos;un job efface définitivement sa configuration, ses fichiers,
-              ses paramètres et son historique d&apos;exécutions. Cette action est irréversible.
-            </p>
-            {deleteError && (
-              <p className="text-sm text-destructive bg-destructive/10 rounded-lg px-3 py-2">{deleteError}</p>
-            )}
-            {confirmDelete ? (
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="text-sm font-medium">Confirmer la suppression de « {job.name} » ?</span>
-                <Button variant="destructive" onClick={handleDelete} disabled={deleting}>
-                  <Trash2 className="h-4 w-4" />
-                  {deleting ? "Suppression…" : "Oui, supprimer"}
-                </Button>
-                <Button variant="outline" onClick={() => setConfirmDelete(false)} disabled={deleting}>
-                  Annuler
-                </Button>
-              </div>
-            ) : (
-              <Button variant="destructive" onClick={() => setConfirmDelete(true)}>
-                <Trash2 className="h-4 w-4" />
-                Supprimer ce job
-              </Button>
-            )}
-          </CardContent>
-        </Card>
         </div>
       )}
 

@@ -35,6 +35,8 @@ export interface GitAuthSectionProps {
   credentialId: string;
   onCredentialIdChange: (value: string) => void;
   credentials: Credential[];
+  /** When true, the token field may be left empty to keep the stored value. */
+  tokenAlreadySet?: boolean;
 }
 
 export function GitAuthSection({
@@ -48,6 +50,7 @@ export function GitAuthSection({
   credentialId,
   onCredentialIdChange,
   credentials,
+  tokenAlreadySet = false,
 }: GitAuthSectionProps) {
   const gitCredentials = credentials.filter((c) => c.credential_type === "git" || c.credential_type === "token");
   const suggestedUser = guessUsername(repoUrl);
@@ -105,16 +108,19 @@ export function GitAuthSection({
             </p>
           </div>
           <div className="space-y-2">
-            <Label htmlFor="git-token">Token / PAT *</Label>
+            <Label htmlFor="git-token">Token / PAT {tokenAlreadySet ? "" : "*"}</Label>
             <Input
               id="git-token"
               type="password"
               value={token}
               onChange={(e) => onTokenChange(e.target.value)}
-              placeholder="ghp_… ou glpat-…"
+              placeholder={tokenAlreadySet ? "•••• (laisser vide pour conserver)" : "ghp_… ou glpat-…"}
               autoComplete="off"
-              required
+              required={!tokenAlreadySet}
             />
+            {tokenAlreadySet && !token && (
+              <p className="text-xs text-muted-foreground">Un token est déjà enregistré pour ce job.</p>
+            )}
           </div>
         </div>
       ) : (
@@ -170,8 +176,9 @@ export function validateGitAuth(
   mode: GitAuthMode,
   token: string,
   credentialId: string,
+  options?: { allowEmptyToken?: boolean },
 ): string | null {
-  if (mode === "token" && !token.trim()) {
+  if (mode === "token" && !token.trim() && !options?.allowEmptyToken) {
     return "Un token Git est requis pour un dépôt privé";
   }
   if (mode === "credential" && !credentialId) {

@@ -111,6 +111,7 @@ def _job_to_response(job: Job) -> JobResponse:
     git_cfg = None
     if job.git_config:
         safe_cfg = {k: v for k, v in job.git_config.items() if k != "access_token"}
+        safe_cfg["access_token_set"] = bool(job.git_config.get("access_token"))
         git_cfg = GitConfig(**safe_cfg)
     return JobResponse(
         id=job.id,
@@ -256,6 +257,8 @@ async def create_job(
         raise HTTPException(status_code=400, detail="git_config is required for git source jobs")
 
     git_config_dict = payload.git_config.model_dump() if payload.git_config else None
+    if git_config_dict:
+        git_config_dict.pop("access_token_set", None)
     entrypoint = payload.entrypoint
     if payload.source_type == "git" and git_config_dict:
         entrypoint = _normalize_git_entrypoint(entrypoint, git_config_dict)
@@ -415,7 +418,25 @@ async def update_job(
     env_content = data.pop("env_file_content", None)
     notification_config = data.pop("notification_config", None)
     if "git_config" in data and data["git_config"] is not None:
-        data["git_config"] = GitConfig(**data["git_config"]).model_dump()
+        assert payload.git_config is not None
+        raw = payload.git_config.model_dump(exclude_unset=True)
+        raw.pop("access_token_set", None)
+        merged = dict(job.git_config or {})
+        for key, value in raw.items():
+            # Empty token means "keep the stored one".
+            if key == "access_token" and not value:
+                continue
+            if key == "credential_id":
+                merged["credential_id"] = value or None
+                continue
+            merged[key] = value
+        # Mutual exclusivity: a credential reference replaces the inline token,
+        # and a newly provided inline token replaces the credential reference.
+        if merged.get("credential_id"):
+            merged["access_token"] = None
+        elif raw.get("access_token"):
+            merged["credential_id"] = None
+        data["git_config"] = merged
 
     for field, value in data.items():
         setattr(job, field, value)
