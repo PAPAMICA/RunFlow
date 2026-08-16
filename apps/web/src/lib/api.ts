@@ -1,4 +1,4 @@
-const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8113";
 
 export function getToken(): string | null {
   if (typeof window === "undefined") return null;
@@ -93,7 +93,7 @@ export const api = {
     debug = false,
   ) => {
     const res = await fetch(
-      `${process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000"}/api/v1/jobs/${slug}/run?wait=${wait}`,
+      `${process.env.NEXT_PUBLIC_API_URL || "http://localhost:8113"}/api/v1/jobs/${slug}/run?wait=${wait}`,
       {
         method: "POST",
         headers: {

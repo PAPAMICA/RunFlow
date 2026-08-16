@@ -61,7 +61,7 @@ services:
       valkey:
         condition: service_healthy
     ports:
-      - "8000:8000"
+      - "8113:8000"
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
       interval: 10s
@@ -93,7 +93,7 @@ services:
       context: .
       dockerfile: apps/web/Dockerfile
       args:
-        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000}
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8113}
     container_name: runflow_web
     depends_on:
       - api

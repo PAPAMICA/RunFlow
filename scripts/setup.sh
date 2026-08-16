@@ -14,12 +14,12 @@ docker compose up -d --build
 
 echo "==> Waiting for API..."
 sleep 10
-curl -sf http://localhost:8000/health || { echo "API not ready"; exit 1; }
+curl -sf http://localhost:8113/health || { echo "API not ready"; exit 1; }
 
 echo ""
 echo "RunFlow is up!"
 echo "  Web: http://localhost:3000"
-echo "  API: http://localhost:8000/docs"
+echo "  API: http://localhost:8113/docs"
 echo ""
 echo "Next steps:"
 echo "  docker compose exec api runflow create-admin --email admin@runflow.local"

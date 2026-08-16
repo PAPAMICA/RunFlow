@@ -129,7 +129,7 @@ export default function RunDetailPage() {
   }
 
   function buildCurl(): string {
-    const apiUrl = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+    const apiUrl = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8113";
     const slug = job?.slug ?? "<job-slug>";
     const body = JSON.stringify({ arguments: run?.arguments ?? {}, debug: Boolean(run?.debug) });
     return [

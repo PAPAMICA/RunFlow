@@ -224,9 +224,9 @@ export const API_ROUTE_GROUPS: ApiRouteGroup[] = [
 
 export function getApiBaseUrl(): string {
   if (typeof window !== "undefined") {
-    return process.env.NEXT_PUBLIC_API_URL || window.location.origin.replace(/:\d+$/, ":8000");
+    return process.env.NEXT_PUBLIC_API_URL || window.location.origin.replace(/:\d+$/, ":8113");
   }
-  return process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+  return process.env.NEXT_PUBLIC_API_URL || "http://localhost:8113";
 }
 
 export function buildCurlExample(

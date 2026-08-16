@@ -202,8 +202,8 @@ export function getApiBase(apiBase?: string): string {
   return (
     apiBase ||
     (typeof window !== "undefined"
-      ? process.env.NEXT_PUBLIC_API_URL || window.location.origin.replace(/:\d+$/, ":8000")
-      : "http://localhost:8000")
+      ? process.env.NEXT_PUBLIC_API_URL || window.location.origin.replace(/:\d+$/, ":8113")
+      : "http://localhost:8113")
   );
 }
 
