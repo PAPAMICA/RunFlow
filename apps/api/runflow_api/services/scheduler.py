@@ -3,18 +3,18 @@
 from __future__ import annotations
 
 import logging
-from datetime import UTC, datetime
+from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from croniter import croniter
+from runflow_shared import TriggerType
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.dialects.postgresql import insert
 
 from runflow_api.db import async_session_factory
 from runflow_api.models import ScheduleLock, Trigger
 from runflow_api.services.triggers import fire_trigger
 from runflow_api.utils import new_ulid, utcnow
-from runflow_shared import TriggerType
 
 logger = logging.getLogger(__name__)
 
@@ -37,6 +37,41 @@ def _cron_expression(config: dict) -> str:
     return config.get("cron", "0 * * * *")
 
 
+async def _try_acquire_lock(trigger_id: str, fire_key: str) -> bool:
+    """Try to acquire a lock for a trigger firing.
+
+    Uses INSERT ... ON CONFLICT DO NOTHING to atomically check and acquire the lock.
+    Returns True if the lock was acquired, False if it already existed.
+    Each trigger is handled in its own transaction.
+    """
+    async with async_session_factory() as session:
+        stmt = (
+            insert(ScheduleLock)
+            .values(
+                id=new_ulid(),
+                trigger_id=trigger_id,
+                fire_key=fire_key,
+            )
+            .on_conflict_do_nothing(index_elements=["trigger_id", "fire_key"])
+            .returning(ScheduleLock.id)
+        )
+        result = await session.execute(stmt)
+        inserted = result.scalar_one_or_none()
+        await session.commit()
+        return inserted is not None
+
+
+async def _fire_single_trigger(trigger: Trigger, config: dict) -> bool:
+    """Fire a single trigger in its own transaction.
+
+    Returns True if the trigger was fired successfully.
+    """
+    async with async_session_factory() as session:
+        await fire_trigger(session, trigger, {"arguments": config.get("default_arguments", {})})
+        await session.commit()
+        return True
+
+
 async def run_scheduler_tick() -> int:
     fired = 0
     async with async_session_factory() as session:
@@ -47,37 +82,32 @@ async def run_scheduler_tick() -> int:
             )
         )
         triggers = result.scalars().all()
-        now = utcnow()
 
-        for trigger in triggers:
-            config = trigger.config or {}
-            tz_name = config.get("timezone", "UTC")
-            try:
-                tz = ZoneInfo(tz_name)
-            except Exception:
-                tz = ZoneInfo("UTC")
-            local_now = now.astimezone(tz)
-            cron_expr = _cron_expression(config)
-            cron = croniter(cron_expr, local_now)
-            prev = cron.get_prev(datetime)
-            fire_key = prev.strftime("%Y%m%d%H%M")
+    now = utcnow()
 
-            try:
-                lock = ScheduleLock(
-                    id=new_ulid(),
-                    trigger_id=trigger.id,
-                    fire_key=fire_key,
-                )
-                session.add(lock)
-                await session.flush()
-                await fire_trigger(session, trigger, {"arguments": config.get("default_arguments", {})})
-                fired += 1
-            except Exception:
-                await session.rollback()
+    for trigger in triggers:
+        config = trigger.config or {}
+        tz_name = config.get("timezone", "UTC")
+        try:
+            tz = ZoneInfo(tz_name)
+        except (KeyError, ValueError):
+            tz = ZoneInfo("UTC")
+        local_now = now.astimezone(tz)
+        cron_expr = _cron_expression(config)
+        cron = croniter(cron_expr, local_now)
+        prev = cron.get_prev(datetime)
+        fire_key = prev.strftime("%Y%m%d%H%M")
+
+        try:
+            lock_acquired = await _try_acquire_lock(trigger.id, fire_key)
+            if not lock_acquired:
                 continue
+            await _fire_single_trigger(trigger, config)
+            fired += 1
+        except Exception:
+            logger.exception("Failed to fire trigger %s", trigger.id)
+            continue
 
-        if fired:
-            await session.commit()
     return fired
 
 
